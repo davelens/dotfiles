@@ -60,6 +60,10 @@ write_gitconfig_env_file() {
 
   content=$(envsubst <"$template_file")
   echo "$content" >>"$env_file"
+
+  if [ -f "$GITHUB_SIGNING_KEY" ]; then
+    echo "$GITHUB_EMAIL $(cat "$GITHUB_SIGNING_KEY")" >"$XDG_CONFIG_HOME/git/allowed_signers"
+  fi
 }
 
 try_bitwarden() {
@@ -91,7 +95,7 @@ main() {
     ask_questions
   fi
 
-  [ -f "$HOME"/.ssh/id_rsa.pub ] && GITHUB_SIGNING_KEY="$HOME/.ssh/id_rsa.pub"
+  [ -f "$HOME"/.ssh/id_ed25519.pub ] && GITHUB_SIGNING_KEY="$HOME/.ssh/id_ed25519.pub"
 
   export GITHUB_EMAIL
   export GITHUB_USERNAME

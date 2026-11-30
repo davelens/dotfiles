@@ -1,5 +1,5 @@
 Host github.com
-  # Prevent checking for identity files other than ~/.ssh/id_rsa.
+  # Prevent checking for identity files other than ~/.ssh/id_ed25519.
   IdentityFile ~/.ssh/id_ed25519
   IdentitiesOnly yes
   # Enables SSH multiplexing for 1 hour, so it can reuse SSH connections.

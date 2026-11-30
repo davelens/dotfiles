@@ -19,6 +19,6 @@ if [[ ! -d "$KEYCHAIN_DIR" ]]; then
   chmod 700 "$KEYCHAIN_DIR"
 fi
 
-eval "$(keychain --eval --quiet --ssh-allow-forwarded --absolute --dir "$KEYCHAIN_DIR" id_rsa)"
+eval "$(keychain --eval --quiet --ssh-allow-forwarded --absolute --dir "$KEYCHAIN_DIR" id_rsa id_ed25519)"
 
 unset KEYCHAIN_DIR
