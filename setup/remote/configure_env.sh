@@ -48,7 +48,7 @@ write_dots_env_file() {
     GITHUB_EMAIL \
     GITHUB_USERNAME \
     GITHUB_PERSONAL_ACCESS_TOKEN \
-    GITHUB_SIGNING_KEY \
+    GITHUB_SIGNING_KEY |
     sed 's/declare -[-x] /export /g' >>"$env_file"
 }
 
