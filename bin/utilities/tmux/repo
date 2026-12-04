@@ -6,7 +6,7 @@
 # Usage:
 #   repo                         Fuzzy find a project in $REPO_NAMESPACE
 #   repo <user>/<repo>           Open, clone, or create a specific namespace
-#   repo -n                      Search GitHub API for repos to clone
+#   repo -n                      Search GitHub or a Forgejo host for repos to clone
 #   repo -x                      Kill a tmux session via fuzzy selection
 #
 # The script assumes a folder structure mirroring GitHub namespaces:
@@ -34,7 +34,7 @@ usage() {
   echo "Options:"
   echo "  -h|--help      Show this help message and exit."
   echo "  -x             Kill a tmux session via fuzzy selection."
-  echo "  -n             Search GitHub for repos (uses GITHUB_PERSONAL_ACCESS_TOKEN)."
+  echo "  -n             Search GitHub or a Forgejo host from 'fj auth list' for repos."
   echo "  <namespace>    A GitHub namespace to open, clone, or create (e.g. 'davelens/dotfiles')."
   echo
   echo "Environment:"
@@ -52,11 +52,15 @@ session_name_from_path() {
 clone_repo() {
   local namespace="$1"
   local destination="$2"
+  local host="${3:-github}"
   local output
 
   mkdir -p "$(dirname "$destination")"
   $print_status -i pending "Cloning $namespace..."
-  if output=$(git clone "git@github.com:$namespace.git" "$destination" 2>&1); then
+  local clone=(git clone "git@github.com:$namespace.git" "$destination")
+  [ "$host" = github ] || clone=(fj -H "$host" repo clone --ssh true "$namespace" "$destination")
+
+  if output=$("${clone[@]}" 2>&1); then
     $print_status -i ok "Cloned $namespace"
     return 0
   fi
@@ -143,13 +147,41 @@ create_forgejo_repo() {
   $print_status -i ok "Created private Forgejo repository $namespace on $host"
 }
 
-# Prints "github", a Forgejo host from `fj auth list`, or nothing for local only.
+# Prints "github" and every Forgejo host from `fj auth list`.
+remote_hosts() {
+  echo github
+  if command -v fj &>/dev/null; then
+    fj --style minimal auth list 2>/dev/null
+  fi
+}
+
+# Prints a chosen remote host, or nothing for local only.
 choose_remote_host() {
-  {
-    echo github
-    command -v fj &>/dev/null && fj --style minimal auth list 2>/dev/null
-    echo none
-  } | fzf --prompt="Create a private repository on: " | grep -vx none
+  { remote_hosts; echo none; } | fzf --prompt="Create a private repository on: " | grep -vx none
+}
+
+# Prints the full names of all repos the signed-in user can see on a Forgejo host.
+list_forgejo_repos() {
+  local host="$1" page=1 output
+
+  while output=$(fj -H "$host" --style minimal user repos --page "$page"); do
+    sed -n 's/^- //p' <<<"$output"
+    # Last line reads "Showing 1—7 of 7 results (1/1)"
+    if ! [[ "$output" =~ \(([0-9]+)/([0-9]+)\)$ ]] || ((BASH_REMATCH[1] >= BASH_REMATCH[2])); then
+      break
+    fi
+    page=$((page + 1))
+  done
+}
+
+search_repos() {
+  local host="$1"
+
+  if [ "$host" = github ]; then
+    utility github search-repos user:davelens+user:blimp
+  else
+    list_forgejo_repos "$host" | fzf --prompt="Select repository on $host: "
+  fi
 }
 
 confirm_repo_creation() {
@@ -229,8 +261,9 @@ main() {
       tmux kill-session -t "$selected"
       exit 0
       ;;
-    -n) # Search GitHub for repos
-      target="$(utility github search-repos user:davelens+user:blimp)"
+    -n) # Search GitHub or a Forgejo host for repos
+      host=$(remote_hosts | fzf --prompt="Search repositories on: ") || exit 0
+      target="$(search_repos "$host")"
       shift
       ;;
     *)
@@ -257,7 +290,7 @@ main() {
   # Clone or create if directory doesn't exist
   if [ ! -d "$destination" ]; then
     bootstrap=1
-    if clone_repo "$target" "$destination"; then
+    if clone_repo "$target" "$destination" "$host"; then
       :
     else
       clone_status=$?

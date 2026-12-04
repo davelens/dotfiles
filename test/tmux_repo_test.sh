@@ -47,4 +47,20 @@ grep -Fqx "repo create acme/example --private --source $test_root/acme/example -
 grep -Fqx "repo edit acme/example --default-branch master" "$GH_LOG"
 grep -Fqx "send-keys -t example:editor clear && nvim README.md C-m" "$TMUX_LOG"
 
+cat >"$test_root/bin/fj" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$FJ_LOG"
+case "$*" in
+*"--page 1") printf -- '- acme/one\n- acme/two\nShowing 1—2 of 3 results (1/2)\n' ;;
+*"--page 2") printf -- '- acme/three\nShowing 3—3 of 3 results (2/2)\n' ;;
+esac
+SH
+chmod +x "$test_root/bin/fj"
+export FJ_LOG="$test_root/fj.log"
+
+test "$(list_forgejo_repos forge.test)" = $'acme/one\nacme/two\nacme/three'
+test "$(remote_hosts)" = github
+clone_repo acme/one "$test_root/forge/acme/one" forge.test
+grep -Fqx -- "-H forge.test repo clone --ssh true acme/one $test_root/forge/acme/one" "$FJ_LOG"
+
 echo "tmux repo test passed"
