@@ -1,0 +1,163 @@
+#!/usr/bin/env bash
+
+# Import a remote Phoenix database into the local development database (PostgreSQL only).
+#
+# Dumps the remote database over SSH (pg_dump, custom format; nothing is written on the
+# server), restores it into a fresh local database and then swaps the names. The old local
+# database is kept as <local>_pre_<UTC stamp>: drop it yourself when you no longer need it.
+# Test databases are never touched.
+#
+# Usage:
+#   utility phoenix db-import --ssh=phoenix@raamwinkel
+#   utility phoenix db-import --ssh=USER@HOST [--remote-database=NAME] [--remote-user=NAME] [--app=PATH]
+#
+# The remote database and role default to <ssh user>_db (the Turbostack convention); the
+# remote pg_dump connects to localhost and reads its password from the server's ~/.pgpass.
+
+set -euo pipefail
+
+ME="phoenix/$(basename "$0")"
+APP_PATH="."
+SSH_TARGET=""
+REMOTE_DB=""
+REMOTE_USER=""
+
+usage() {
+  cat <<EOF
+Usage: utility phoenix $(basename "$0") --ssh=USER@HOST [options]
+
+Options:
+  --ssh=USER@HOST          SSH target that can run pg_dump on the remote database (required)
+  --remote-database=NAME   Remote database (default: <ssh user>_db)
+  --remote-user=NAME       Remote database role (default: the remote database name)
+  --app=PATH               Path to Phoenix application (default: current directory)
+  -h, --help               Show this help message
+EOF
+}
+
+fail() {
+  echo "[$ME] ERROR: $1" >&2
+  exit 1
+}
+
+log() {
+  echo "[$ME] $1"
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+  --ssh=*) SSH_TARGET="${1#*=}" ;;
+  --remote-database=*) REMOTE_DB="${1#*=}" ;;
+  --remote-user=*) REMOTE_USER="${1#*=}" ;;
+  --app=*) APP_PATH="${1#*=}" ;;
+  -h | --help)
+    usage
+    exit 0
+    ;;
+  *)
+    echo "[$ME] ERROR: Unknown option '$1'" >&2
+    usage
+    exit 1
+    ;;
+  esac
+  shift
+done
+
+###############################################################################
+# Validation (before anything remote or destructive)
+###############################################################################
+
+[[ "$SSH_TARGET" =~ ^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+$ ]] || fail "--ssh=USER@HOST is required."
+REMOTE_DB="${REMOTE_DB:-${SSH_TARGET%@*}_db}"
+REMOTE_USER="${REMOTE_USER:-$REMOTE_DB}"
+
+APP_PATH=$(cd "$APP_PATH" && pwd)
+[[ -f "$APP_PATH/mix.exs" ]] || fail "No mix.exs found. Run from a Phoenix project."
+grep -q "postgrex" "$APP_PATH/mix.exs" || fail "Only PostgreSQL projects are supported."
+
+cred() {
+  utility phoenix db-credentials --app="$APP_PATH" --key="$1" 2>/dev/null || true
+}
+
+local_db=$(cred database)
+[[ -n "$local_db" ]] || fail "No dev database found in the project's configuration."
+
+# Names are inlined in SQL and shell commands below, so only plain identifiers pass.
+for name in "$local_db" "$REMOTE_DB" "$REMOTE_USER"; do
+  [[ "$name" =~ ^[a-z0-9_]+$ ]] || fail "Unsafe name '$name'."
+done
+[[ "$local_db" == *test* ]] && fail "Refusing '$local_db': it looks like a test database."
+
+stamp=$(date -u +%Y%m%d%H%M%S)
+new_db="${local_db}_import_${stamp}"
+old_db="${local_db}_pre_${stamp}"
+[[ ${#new_db} -le 63 ]] || fail "'$new_db' is longer than PostgreSQL's 63 characters."
+
+PGHOST=$(cred hostname) PGPORT=$(cred port) PGUSER=$(cred username)
+export PGHOST="${PGHOST:-localhost}" PGPORT="${PGPORT:-5432}" PGUSER="${PGUSER:-postgres}"
+password=$(cred password)
+[[ -n "$password" ]] && export PGPASSWORD="$password"
+
+for tool in psql createdb dropdb pg_restore vacuumdb ssh; do
+  command -v "$tool" >/dev/null || fail "$tool not found."
+done
+
+sql() {
+  psql -X -At -q -v ON_ERROR_STOP=1 -d postgres -c "$1"
+}
+
+sql 'SELECT 1' >/dev/null || fail "Cannot connect to the local server as $PGUSER@$PGHOST:$PGPORT."
+local_exists=$(sql "SELECT count(*) FROM pg_database WHERE datname = '$local_db'")
+
+###############################################################################
+# Import
+###############################################################################
+
+log "Remote: $REMOTE_DB as $REMOTE_USER on $SSH_TARGET (read only)"
+if [[ "$local_exists" == 1 ]]; then
+  log "Local:  $local_db on $PGHOST:$PGPORT is replaced; the current one is kept as $old_db"
+else
+  log "Local:  $local_db on $PGHOST:$PGPORT is created"
+fi
+read -r -p "[$ME] Continue? (y/N) " answer
+[[ "$answer" == [Yy]* ]] || exit 1
+
+# The dump holds production data: private to the user and removed on every exit.
+umask 077
+mkdir -p "$APP_PATH/tmp"
+work=$(mktemp -d "$APP_PATH/tmp/db-import.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+
+log "[$SSH_TARGET] Dumping $REMOTE_DB"
+# shellcheck disable=SC2029
+ssh "$SSH_TARGET" "pg_dump -Fc -h localhost -U $REMOTE_USER $REMOTE_DB" >"$work/dump.pgdump" ||
+  fail "Dumping $REMOTE_DB failed; nothing changed locally."
+[[ -s "$work/dump.pgdump" ]] || fail "The dump is empty; nothing changed locally."
+
+log "Restoring into $new_db"
+createdb "$new_db"
+if ! pg_restore --exit-on-error --single-transaction --no-owner --no-acl -d "$new_db" "$work/dump.pgdump"; then
+  dropdb --if-exists "$new_db"
+  fail "Restore failed; $local_db is unchanged."
+fi
+vacuumdb -q --analyze-only "$new_db"
+
+if [[ "$local_exists" == 1 ]]; then
+  sessions=$(sql "SELECT count(*) FROM pg_stat_activity WHERE datname = '$local_db'")
+  if [[ "$sessions" != 0 ]]; then
+    log "$local_db has $sessions open connection(s): stop the server and consoles, then swap by hand:"
+    log "  psql -d postgres -c 'ALTER DATABASE $local_db RENAME TO $old_db' -c 'ALTER DATABASE $new_db RENAME TO $local_db'"
+    exit 1
+  fi
+  sql "ALTER DATABASE $local_db RENAME TO $old_db"
+  if ! sql "ALTER DATABASE $new_db RENAME TO $local_db"; then
+    sql "ALTER DATABASE $old_db RENAME TO $local_db"
+    fail "Swap failed; $local_db is unchanged and $new_db is kept."
+  fi
+else
+  sql "ALTER DATABASE $new_db RENAME TO $local_db"
+fi
+
+log "Done. Run 'utility phoenix migrate' when the code has newer migrations."
+[[ "$local_exists" == 1 ]] && log "Drop the old copy when you no longer need it: dropdb $old_db"
+exit 0

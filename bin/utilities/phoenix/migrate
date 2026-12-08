@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -e
+
+[[ ! -f mix.exs ]] && fail "[phoenix/migrate] ERROR: You can only run this from a folder containing a Phoenix project."
+
+task=migrate
+[[ $# -eq 1 && $1 == '-r' ]] && task=rollback # Rollback requested by option
+
+mix ecto.$task
+MIX_ENV="test" mix ecto.$task
