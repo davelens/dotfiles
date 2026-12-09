@@ -10,6 +10,11 @@
 # Usage:
 #   utility phoenix db-import --ssh=phoenix@raamwinkel
 #   utility phoenix db-import --ssh=USER@HOST [--remote-database=NAME] [--remote-user=NAME] [--app=PATH]
+#                             [--local-database=NAME] [--ignore-data=TABLE,TABLE]
+#
+# Every option with a value also takes it as the next argument (--app PATH), like
+# `utility rails db-import`; -l, -r and -i are short for --local-database,
+# --remote-database and --ignore-data.
 #
 # The remote database and role default to <ssh user>_db (the Turbostack convention); the
 # remote pg_dump connects to localhost and reads its password from the server's ~/.pgpass.
@@ -21,17 +26,23 @@ APP_PATH="."
 SSH_TARGET=""
 REMOTE_DB=""
 REMOTE_USER=""
+LOCAL_DB=""
+IGNORE_DATA=""
 
 usage() {
   cat <<EOF
 Usage: utility phoenix $(basename "$0") --ssh=USER@HOST [options]
 
 Options:
-  --ssh=USER@HOST          SSH target that can run pg_dump on the remote database (required)
-  --remote-database=NAME   Remote database (default: <ssh user>_db)
-  --remote-user=NAME       Remote database role (default: the remote database name)
-  --app=PATH               Path to Phoenix application (default: current directory)
-  -h, --help               Show this help message
+  --ssh=USER@HOST              SSH target that can run pg_dump on the remote database (required)
+  -r, --remote-database=NAME   Remote database (default: <ssh user>_db)
+  --remote-user=NAME           Remote database role (default: the remote database name)
+  --app=PATH                   Path to Phoenix application (default: current directory)
+  -l, --local-database=NAME    Local database (default: the project's dev database)
+  -i, --ignore-data=T1,T2      Tables dumped without their rows (structure only)
+  -h, --help                   Show this help message
+
+A value can also follow its option as the next argument: --ssh USER@HOST.
 EOF
 }
 
@@ -44,12 +55,24 @@ log() {
   echo "[$ME] $1"
 }
 
+# Split --option=value into --option value, so both forms parse the same.
+args=()
+for arg in "$@"; do
+  [[ "$arg" == --*=* ]] && args+=("${arg%%=*}" "${arg#*=}") || args+=("$arg")
+done
+set -- "${args[@]}"
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
-  --ssh=*) SSH_TARGET="${1#*=}" ;;
-  --remote-database=*) REMOTE_DB="${1#*=}" ;;
-  --remote-user=*) REMOTE_USER="${1#*=}" ;;
-  --app=*) APP_PATH="${1#*=}" ;;
+  --ssh | -r | --remote-database | --remote-user | --app | -l | --local-database | -i | --ignore-data)
+    [[ $# -ge 2 ]] || fail "$1 needs a value."
+    ;;&
+  --ssh) SSH_TARGET="$2" && shift ;;
+  -r | --remote-database) REMOTE_DB="$2" && shift ;;
+  --remote-user) REMOTE_USER="$2" && shift ;;
+  --app) APP_PATH="$2" && shift ;;
+  -l | --local-database) LOCAL_DB="$2" && shift ;;
+  -i | --ignore-data) IGNORE_DATA="$2" && shift ;;
   -h | --help)
     usage
     exit 0
@@ -79,13 +102,16 @@ cred() {
   utility phoenix db-credentials --app="$APP_PATH" --key="$1" 2>/dev/null || true
 }
 
-local_db=$(cred database)
+local_db="${LOCAL_DB:-$(cred database)}"
 [[ -n "$local_db" ]] || fail "No dev database found in the project's configuration."
 
 # Names are inlined in SQL and shell commands below, so only plain identifiers pass.
-for name in "$local_db" "$REMOTE_DB" "$REMOTE_USER"; do
+IFS=, read -r -a ignored_tables <<<"$IGNORE_DATA"
+for name in "$local_db" "$REMOTE_DB" "$REMOTE_USER" "${ignored_tables[@]}"; do
   [[ "$name" =~ ^[a-z0-9_]+$ ]] || fail "Unsafe name '$name'."
 done
+exclude_data=""
+for table in "${ignored_tables[@]}"; do exclude_data+=" --exclude-table-data=$table"; done
 [[ "$local_db" == *test* ]] && fail "Refusing '$local_db': it looks like a test database."
 
 stamp=$(date -u +%Y%m%d%H%M%S)
@@ -114,6 +140,7 @@ local_exists=$(sql "SELECT count(*) FROM pg_database WHERE datname = '$local_db'
 ###############################################################################
 
 log "Remote: $REMOTE_DB as $REMOTE_USER on $SSH_TARGET (read only)"
+[[ -n "$IGNORE_DATA" ]] && log "Without rows: $IGNORE_DATA"
 if [[ "$local_exists" == 1 ]]; then
   log "Local:  $local_db on $PGHOST:$PGPORT is replaced; the current one is kept as $old_db"
 else
@@ -130,7 +157,7 @@ trap 'rm -rf "$work"' EXIT
 
 log "[$SSH_TARGET] Dumping $REMOTE_DB"
 # shellcheck disable=SC2029
-ssh "$SSH_TARGET" "pg_dump -Fc -h localhost -U $REMOTE_USER $REMOTE_DB" >"$work/dump.pgdump" ||
+ssh "$SSH_TARGET" "pg_dump -Fc -h localhost -U $REMOTE_USER$exclude_data $REMOTE_DB" >"$work/dump.pgdump" ||
   fail "Dumping $REMOTE_DB failed; nothing changed locally."
 [[ -s "$work/dump.pgdump" ]] || fail "The dump is empty; nothing changed locally."
 
@@ -146,7 +173,7 @@ if [[ "$local_exists" == 1 ]]; then
   sessions=$(sql "SELECT count(*) FROM pg_stat_activity WHERE datname = '$local_db'")
   if [[ "$sessions" != 0 ]]; then
     log "$local_db has $sessions open connection(s): stop the server and consoles, then swap by hand:"
-    log "  psql -d postgres -c 'ALTER DATABASE $local_db RENAME TO $old_db' -c 'ALTER DATABASE $new_db RENAME TO $local_db'"
+    log "  psql -h $PGHOST -p $PGPORT -U $PGUSER -d postgres -c 'ALTER DATABASE $local_db RENAME TO $old_db' -c 'ALTER DATABASE $new_db RENAME TO $local_db'"
     exit 1
   fi
   sql "ALTER DATABASE $local_db RENAME TO $old_db"
