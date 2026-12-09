@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+
+# Starts the Forgejo deploy workflow (.forgejo/workflows/deploy.yml) by hand with
+# `fj actions dispatch`. The workflow picks the target from the branch it runs on:
+# master deploys to production, every other branch to staging. It deploys the branch
+# as it is on origin, so push first. Examples:
+#
+# Active branch: feature-specs
+#       Command: deploy
+#        Result: fj actions dispatch deploy.yml feature-specs (staging)
+#
+# Active branch: feature-specs
+#       Command: deploy --production
+#        Result: fj actions dispatch deploy.yml master (production)
+#
+# Active branch: develop
+#       Command: deploy
+#        Result: fj actions dispatch deploy.yml develop (staging)
+#
+# Active branch: master
+#       Command: deploy
+#        Result: fj actions dispatch deploy.yml master (production)
+#
+# Active branch: master
+#       Command: deploy --branch develop
+#        Result: fj actions dispatch deploy.yml develop (staging)
+#
+# Active branch: master
+#       Command: deploy --staging
+#        Result: refused, master only deploys to production
+
+# Stops further execution after any error.
+set -e
+
+workflow=.forgejo/workflows/deploy.yml
+
+[[ ! -f mix.exs ]] && fail "[phoenix/deploy] ERROR: You can only run this from a folder containing a Phoenix project."
+[[ ! -f $workflow ]] && fail "[phoenix/deploy] ERROR: No $workflow found."
+
+branch_name=$(git b) # `git b` is an alias in my ~/.gitconfig
+branch_given=0
+env=
+
+while [[ $# -gt 0 ]]; do
+  case $1 in
+  --staging)
+    env=staging
+    shift
+    ;;
+  --production)
+    env=production
+    shift
+    ;;
+  --branch)
+    branch_name="$2"
+    branch_given=1
+    shift 2
+    ;;
+  *)
+    # unknown options
+    echo "[phoenix/deploy] ERROR: Unknown option '$1'"
+    echo "Usage: deploy [--staging] [--production] [--branch branch]"
+    exit 1
+    ;;
+  esac
+done
+
+if [[ $env == production ]]; then
+  [[ $branch_given == 1 && $branch_name != master ]] &&
+    fail "[phoenix/deploy] ERROR: Only master deploys to production; drop --branch $branch_name."
+  branch_name=master
+elif [[ $env == staging && $branch_name == master ]]; then
+  fail "[phoenix/deploy] ERROR: master only deploys to production. Use --branch <name> for staging."
+fi
+[[ $branch_name == master ]] && env=production || env=staging
+
+git fetch -q origin "$branch_name" ||
+  fail "[phoenix/deploy] ERROR: Branch '$branch_name' is not on origin. Push it first."
+remote_sha=$(git rev-parse FETCH_HEAD)
+local_sha=$(git rev-parse -q --verify "refs/heads/$branch_name" || true)
+
+cmd="fj actions dispatch $(basename "$workflow") $branch_name"
+
+while true; do
+  printf "[phoenix/deploy] I want to deploy branch \`%s\` to %s:\n\n" "$branch_name" "$env"
+  printf "  %s\n\n" "$cmd"
+  [[ -n $local_sha && $local_sha != "$remote_sha" ]] &&
+    printf "[phoenix/deploy] WARNING: local %s is at %s, which is not what origin has.\n\n" "$branch_name" "${local_sha:0:12}"
+  read -r -n1 -p "[phoenix/deploy] Confirm? (y/n) " yn
+  echo
+  case $yn in
+  [Yy]*)
+    eval "$cmd"
+    break
+    ;;
+  [Nn]*) exit ;;
+  *) echo "Please answer $(tput smul)Y$(tput rmul)es or $(tput smul)N$(tput rmul)o." ;;
+  esac
+done
