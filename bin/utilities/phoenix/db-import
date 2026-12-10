@@ -129,12 +129,22 @@ export PGHOST="${PGHOST:-localhost}" PGPORT="${PGPORT:-5432}" PGUSER
 password=$(cred password)
 [[ -n "$password" ]] && export PGPASSWORD="$password"
 
-for tool in psql createdb dropdb pg_restore vacuumdb ssh; do
+for tool in psql createdb dropdb pg_restore vacuumdb ssh zstd; do
   command -v "$tool" >/dev/null || fail "$tool not found."
 done
 
 sql() {
   psql -X -At -q -v ON_ERROR_STOP=1 -d postgres -c "$1"
+}
+
+# Size and rate of the transfer every 5 seconds, so a slow connection shows at once.
+show_progress() {
+  local last=0 size
+  while sleep 5; do
+    size=$(wc -c <"$1")
+    printf '\r[%s] %d MB, %d KB/s   ' "$ME" $((size / 1048576)) $(((size - last) / 5120)) >&2
+    last=$size
+  done
 }
 
 sql 'SELECT 1' >/dev/null || fail "Cannot connect to the local server as $PGUSER@$PGHOST:$PGPORT."
@@ -154,13 +164,23 @@ read -r -p "[$ME] Continue? (y/N) " answer
 umask 077
 mkdir -p "$APP_PATH/tmp"
 work=$(mktemp -d "$APP_PATH/tmp/db-import.XXXXXX")
-trap 'rm -rf "$work"' EXIT
+progress=""
+trap '[[ -n "$progress" ]] && kill "$progress" 2>/dev/null; rm -rf "$work"' EXIT
 
 log "[$SSH_TARGET] Dumping $REMOTE_DB"
+[[ -t 2 ]] && { show_progress "$work/dump.pgdump.zst" & progress=$!; }
+# zstd on both ends, not pg_dump -Z zstd: not every local PostgreSQL build can read it.
+# Level 9 is about 20% smaller than pg_dump's gzip; higher levels cost the server minutes of CPU.
 # shellcheck disable=SC2029
-ssh "$SSH_TARGET" "pg_dump -Fc -h localhost -U $REMOTE_USER$exclude_data $REMOTE_DB" >"$work/dump.pgdump" ||
-  fail "Dumping $REMOTE_DB failed; nothing changed locally."
-[[ -s "$work/dump.pgdump" ]] || fail "The dump is empty; nothing changed locally."
+ssh "$SSH_TARGET" "set -o pipefail; pg_dump -Fc -Z 0 -h localhost -U $REMOTE_USER$exclude_data $REMOTE_DB | zstd -q -T0 -9" \
+  >"$work/dump.pgdump.zst" || fail "Dumping $REMOTE_DB failed; nothing changed locally."
+if [[ -n "$progress" ]]; then
+  kill "$progress" 2>/dev/null
+  progress=""
+  echo >&2
+fi
+[[ -s "$work/dump.pgdump.zst" ]] || fail "The dump is empty; nothing changed locally."
+zstd -q -d --rm "$work/dump.pgdump.zst" || fail "Unpacking the dump failed; nothing changed locally."
 
 log "Restoring into $new_db"
 createdb "$new_db"
