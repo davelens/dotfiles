@@ -5,12 +5,12 @@
 # Dumps the remote database over SSH (pg_dump, custom format; nothing is written on the
 # server), restores it into a fresh local database and then swaps the names. The old local
 # database is kept as <local>_pre_<UTC stamp>: drop it yourself when you no longer need it.
-# Test databases are never touched.
+# With --no-backup it is dropped after the swap. Test databases are never touched.
 #
 # Usage:
 #   utility phoenix db-import --ssh=phoenix@raamwinkel
 #   utility phoenix db-import --ssh=USER@HOST [--remote-database=NAME] [--remote-user=NAME] [--app=PATH]
-#                             [--local-database=NAME] [--ignore-data=TABLE,TABLE]
+#                             [--local-database=NAME] [--ignore-data=TABLE,TABLE] [--no-backup]
 #
 # Every option with a value also takes it as the next argument (--app PATH), like
 # `utility rails db-import`; -l, -r and -i are short for --local-database,
@@ -28,6 +28,7 @@ REMOTE_DB=""
 REMOTE_USER=""
 LOCAL_DB=""
 IGNORE_DATA=""
+BACKUP=1
 
 usage() {
   cat <<EOF
@@ -40,6 +41,7 @@ Options:
   --app=PATH                   Path to Phoenix application (default: current directory)
   -l, --local-database=NAME    Local database (default: the project's dev database)
   -i, --ignore-data=T1,T2      Tables dumped without their rows (structure only)
+  --no-backup                  Drop the current local database instead of keeping it as <local>_pre_<stamp>
   -h, --help                   Show this help message
 
 A value can also follow its option as the next argument: --ssh USER@HOST.
@@ -73,6 +75,7 @@ while [[ $# -gt 0 ]]; do
   --app) APP_PATH="$2" && shift ;;
   -l | --local-database) LOCAL_DB="$2" && shift ;;
   -i | --ignore-data) IGNORE_DATA="$2" && shift ;;
+  --no-backup) BACKUP=0 ;;
   -h | --help)
     usage
     exit 0
@@ -120,7 +123,9 @@ old_db="${local_db}_pre_${stamp}"
 [[ ${#new_db} -le 63 ]] || fail "'$new_db' is longer than PostgreSQL's 63 characters."
 
 PGHOST=$(cred hostname) PGPORT=$(cred port) PGUSER=$(cred username)
-export PGHOST="${PGHOST:-localhost}" PGPORT="${PGPORT:-5432}" PGUSER="${PGUSER:-postgres}"
+# No guessed user: a default of postgres would restore the database as the superuser's.
+[[ -n "$PGUSER" ]] || fail "No dev database user found (is 'utility phoenix db-credentials' available?)."
+export PGHOST="${PGHOST:-localhost}" PGPORT="${PGPORT:-5432}" PGUSER
 password=$(cred password)
 [[ -n "$password" ]] && export PGPASSWORD="$password"
 
@@ -139,13 +144,9 @@ local_exists=$(sql "SELECT count(*) FROM pg_database WHERE datname = '$local_db'
 # Import
 ###############################################################################
 
-log "Remote: $REMOTE_DB as $REMOTE_USER on $SSH_TARGET (read only)"
+log "Importing \`$REMOTE_DB\` from $SSH_TARGET into local \`$local_db\`"
 [[ -n "$IGNORE_DATA" ]] && log "Without rows: $IGNORE_DATA"
-if [[ "$local_exists" == 1 ]]; then
-  log "Local:  $local_db on $PGHOST:$PGPORT is replaced; the current one is kept as $old_db"
-else
-  log "Local:  $local_db on $PGHOST:$PGPORT is created"
-fi
+[[ "$local_exists" == 1 && "$BACKUP" == 1 ]] && log "Backup: $old_db"
 read -r -p "[$ME] Continue? (y/N) " answer
 [[ "$answer" == [Yy]* ]] || exit 1
 
@@ -167,13 +168,16 @@ if ! pg_restore --exit-on-error --single-transaction --no-owner --no-acl -d "$ne
   dropdb --if-exists "$new_db"
   fail "Restore failed; $local_db is unchanged."
 fi
-vacuumdb -q --analyze-only "$new_db"
+# A non-superuser cannot analyze the shared catalogs; hide those warnings.
+PGOPTIONS="-c client_min_messages=error" vacuumdb -q --analyze-only "$new_db"
 
 if [[ "$local_exists" == 1 ]]; then
   sessions=$(sql "SELECT count(*) FROM pg_stat_activity WHERE datname = '$local_db'")
   if [[ "$sessions" != 0 ]]; then
     log "$local_db has $sessions open connection(s): stop the server and consoles, then swap by hand:"
-    log "  psql -h $PGHOST -p $PGPORT -U $PGUSER -d postgres -c 'ALTER DATABASE $local_db RENAME TO $old_db' -c 'ALTER DATABASE $new_db RENAME TO $local_db'"
+    drop=""
+    [[ "$BACKUP" == 1 ]] || drop=" -c 'DROP DATABASE $old_db'"
+    log "  psql -h $PGHOST -p $PGPORT -U $PGUSER -d postgres -c 'ALTER DATABASE $local_db RENAME TO $old_db' -c 'ALTER DATABASE $new_db RENAME TO $local_db'$drop"
     exit 1
   fi
   sql "ALTER DATABASE $local_db RENAME TO $old_db"
@@ -181,10 +185,11 @@ if [[ "$local_exists" == 1 ]]; then
     sql "ALTER DATABASE $old_db RENAME TO $local_db"
     fail "Swap failed; $local_db is unchanged and $new_db is kept."
   fi
+  [[ "$BACKUP" == 1 ]] || sql "DROP DATABASE $old_db"
 else
   sql "ALTER DATABASE $new_db RENAME TO $local_db"
 fi
 
 log "Done. Run 'utility phoenix migrate' when the code has newer migrations."
-[[ "$local_exists" == 1 ]] && log "Drop the old copy when you no longer need it: dropdb $old_db"
+[[ "$local_exists" == 1 && "$BACKUP" == 1 ]] && log "Drop the old copy when you no longer need it: dropdb $old_db"
 exit 0
