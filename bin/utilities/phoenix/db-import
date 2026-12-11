@@ -192,15 +192,17 @@ fi
 PGOPTIONS="-c client_min_messages=error" vacuumdb -q --analyze-only "$new_db"
 
 if [[ "$local_exists" == 1 ]]; then
-  sessions=$(sql "SELECT count(*) FROM pg_stat_activity WHERE datname = '$local_db'")
-  if [[ "$sessions" != 0 ]]; then
-    log "$local_db has $sessions open connection(s): stop the server and consoles, then swap by hand:"
-    drop=""
-    [[ "$BACKUP" == 1 ]] || drop=" -c 'DROP DATABASE $old_db'"
-    log "  psql -h $PGHOST -p $PGPORT -U $PGUSER -d postgres -c 'ALTER DATABASE $local_db RENAME TO $old_db' -c 'ALTER DATABASE $new_db RENAME TO $local_db'$drop"
-    exit 1
+  # A running server's pool reconnects at once, so block new connections before closing the open ones.
+  # The pool then reconnects to the imported database by itself.
+  sql "ALTER DATABASE $local_db ALLOW_CONNECTIONS false"
+  # Terminate in the select list: in WHERE the planner runs it before the datname filter, on every session.
+  closed=$(sql "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE datname = '$local_db'" | grep -c t || true)
+  [[ "$closed" != 0 ]] && log "Closed $closed connection(s) to $local_db"
+  if ! sql "ALTER DATABASE $local_db RENAME TO $old_db"; then
+    sql "ALTER DATABASE $local_db ALLOW_CONNECTIONS true"
+    fail "Swap failed; $local_db is unchanged and $new_db is kept."
   fi
-  sql "ALTER DATABASE $local_db RENAME TO $old_db"
+  sql "ALTER DATABASE $old_db ALLOW_CONNECTIONS true"
   if ! sql "ALTER DATABASE $new_db RENAME TO $local_db"; then
     sql "ALTER DATABASE $old_db RENAME TO $local_db"
     fail "Swap failed; $local_db is unchanged and $new_db is kept."
