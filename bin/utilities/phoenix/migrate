@@ -7,4 +7,17 @@ task=migrate
 [[ $# -eq 1 && $1 == '-r' ]] && task=rollback # Rollback requested by option
 
 mix ecto.$task
-MIX_ENV="test" mix ecto.$task
+
+# Only the test repos whose database exists: projects with partitioned test databases (MIX_TEST_PARTITION) create
+# them in their test alias, so the unsuffixed one is often missing.
+repos=$(MIX_ENV="test" mix run --no-start -e '
+  for repo <- Application.get_env(Mix.Project.config()[:app], :ecto_repos, []),
+      repo.__adapter__().storage_status(repo.config()) == :up,
+      do: IO.puts("-r #{inspect(repo)}")' | grep '^-r ' || true)
+
+if [[ -n $repos ]]; then
+  # shellcheck disable=SC2086 # $repos is a list of -r flags
+  MIX_ENV="test" mix ecto.$task $repos
+else
+  echo "[phoenix/migrate] No test database found; skipped the test environment."
+fi
