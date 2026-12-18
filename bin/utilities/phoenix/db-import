@@ -16,6 +16,9 @@
 # `utility rails db-import`; -l, -r and -i are short for --local-database,
 # --remote-database and --ignore-data.
 #
+# A .db-importflags file in the current directory holds default flags, one per line
+# (blank lines and lines starting with # are skipped). Flags on the command line win.
+#
 # The remote database and role default to <ssh user>_db (the Turbostack convention); the
 # remote pg_dump connects to localhost and reads its password from the server's ~/.pgpass.
 
@@ -45,6 +48,7 @@ Options:
   -h, --help                   Show this help message
 
 A value can also follow its option as the next argument: --ssh USER@HOST.
+Default flags can go in ./.db-importflags, one per line; command-line flags win.
 EOF
 }
 
@@ -56,6 +60,15 @@ fail() {
 log() {
   echo "[$ME] $1"
 }
+
+# Flags from ./.db-importflags go first, so the command line overrides them.
+file_args=()
+if [[ -f .db-importflags ]]; then
+  while read -r line || [[ -n "$line" ]]; do
+    [[ -n "$line" && "$line" != \#* ]] && file_args+=("$line")
+  done <.db-importflags
+  set -- "${file_args[@]}" "$@"
+fi
 
 # Split --option=value into --option value, so both forms parse the same.
 args=()
