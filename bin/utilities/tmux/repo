@@ -65,7 +65,8 @@ clone_repo() {
     return 0
   fi
 
-  if [[ "$output" == *"Repository not found."* ]]; then
+  # GitHub and fj word "not found" differently
+  if [[ "$output" == *"Repository not found."* || "$output" == *"Error: not found:"* ]]; then
     return 2
   fi
 
@@ -188,7 +189,7 @@ confirm_repo_creation() {
   local namespace="$1"
   local answer
 
-  answer=$($prompt_user -yn "[$me] No GitHub repository found for $namespace. Create it locally?")
+  answer=$($prompt_user -yn "[$me] No remote repository found for $namespace. Create it locally?")
   [[ "$answer" =~ [Yy] ]]
 }
 
@@ -290,6 +291,7 @@ main() {
   # Clone or create if directory doesn't exist
   if [ ! -d "$destination" ]; then
     bootstrap=1
+    [ -n "$host" ] || host=$(remote_hosts | fzf --prompt="Clone $target from: ") || exit 0
     if clone_repo "$target" "$destination" "$host"; then
       :
     else
