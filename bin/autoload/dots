@@ -74,7 +74,9 @@ update_dotbot() {
 
   local dotbot_path="$DOTFILES_REPO_HOME/dotbot"
 
-  if git -C "$dotbot_path" fetch origin >/dev/null 2>&1 &&
+  # An uninitialized submodule makes `git -C dotbot` act on the dotfiles repo itself.
+  if git -C "$DOTFILES_REPO_HOME" submodule update --init dotbot >/dev/null 2>&1 &&
+    git -C "$dotbot_path" fetch origin >/dev/null 2>&1 &&
     git -C "$dotbot_path" checkout origin/master >/dev/null 2>&1; then
     if git -C "$DOTFILES_REPO_HOME" diff --quiet dotbot; then
       $print_status -i ok "dotbot already up to date"
