@@ -53,25 +53,32 @@ clone_repo() {
   local namespace="$1"
   local destination="$2"
   local host="${3:-github}"
-  local output
+  local log status
 
   mkdir -p "$(dirname "$destination")"
   $print_status -i pending "Cloning $namespace..."
-  local clone=(git clone "git@github.com:$namespace.git" "$destination")
+  local clone=(git clone --progress "git@github.com:$namespace.git" "$destination")
   [ "$host" = github ] || clone=(fj -H "$host" repo clone --ssh true "$namespace" "$destination")
 
-  if output=$("${clone[@]}" 2>&1); then
+  # Stream output so progress stays visible; keep a copy to detect a missing repo.
+  log=$(mktemp)
+  "${clone[@]}" 2>&1 | tee "$log"
+  status=${PIPESTATUS[0]}
+
+  if [ "$status" -eq 0 ]; then
+    rm -f "$log"
     $print_status -i ok "Cloned $namespace"
     return 0
   fi
 
   # GitHub and fj word "not found" differently
-  if [[ "$output" == *"Repository not found."* || "$output" == *"Error: not found:"* ]]; then
+  if grep -qe "Repository not found." -e "Error: not found:" "$log"; then
+    rm -f "$log"
     return 2
   fi
 
+  rm -f "$log"
   $print_status -i error "Failed to clone $namespace"
-  printf '%s\n' "$output" >&2
   return 1
 }
 
