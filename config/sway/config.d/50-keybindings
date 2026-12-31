@@ -20,7 +20,6 @@ bindsym $mod+v splitv
 ## Resize mode (see 60-resize)
 bindsym $mod+r mode "resize"
 ## Reload sway config
-bindsym $mod+Shift+r reload; exec systemctl --user restart kanshi.service
 bindsym $mod+Shift+s exec ~/.local/bin/dshell settings toggle
 bindsym $mod+Shift+n exec ~/.local/bin/dshell notifications toggle
 bindsym $mod+Shift+u exec ~/.local/bin/dshell system-updates toggle
