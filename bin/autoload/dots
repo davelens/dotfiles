@@ -19,7 +19,7 @@ usage() {
   echo "  update       Updates dotbot and all local dot-repos."
   echo "  setup        Sets up additional dotfile repositories."
   echo "               Use --arch to setup dotsys for Arch Linux, dotvim, and dotshell."
-  echo "               Use --void to setup dotsys for Void Linux, dotvim, and dotshell."
+  echo "               Use --void to setup dotsys for Void Linux (with the desktop), and dotvim."
   echo "               Use --dotsys <arch|void|macos|wsl> to setup davelens/dotsys."
   echo "               Use --dotshell to setup davelens/dotshell."
   echo "               Use --dotvim to setup davelens/dotvim."
@@ -137,9 +137,9 @@ setup() {
       shift
       ;;
     --void)
+      # dotsys installs dotshell, dotdesktop and dotlauncher on Void.
       dotsys="void"
       dotvim=1
-      dotshell=1
       shift
       ;;
     --dotsys)
@@ -182,7 +182,7 @@ setup() {
 
   local error_occurred=0
 
-  # dotsys and dotshell init scripts need root for packages and services.
+  # The dotsys and dotshell setups need root for packages and services.
   if [[ -n "$dotsys" || $dotshell -eq 1 ]]; then
     sudo_keepalive
   fi
@@ -235,8 +235,14 @@ setup() {
     fi
 
     if [[ $error_occurred -eq 0 ]]; then
-      $print_status -nc "Running dotshell init script ..."
-      if "$dotshell_path/setup/init.sh" 2>&1 | run_with_headers; then
+      $print_status -nc "Building and installing dotshell ..."
+      if "$dotshell_path/bin/install" 2>&1 | run_with_headers; then
+        # Sway's key bindings call dshell here.
+        mkdir -p "$HOME/.local/bin"
+        ln -sfn /usr/bin/dshell "$HOME/.local/bin/dshell"
+        if command -v systemctl >/dev/null; then
+          systemctl --user enable dotshell.service &>>"$log_file"
+        fi
         $print_status -i ok "dotshell setup complete"
       else
         $print_status -i error "dotshell setup failed"
