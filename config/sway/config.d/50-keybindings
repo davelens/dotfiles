@@ -120,13 +120,12 @@ bindsym $mod+p exec bash -c "pidof rofi && pkill rofi || ~/.config/rofi/applets/
 ## Alt+Tab window switching (swtchr)
 # Uses a Sway mode to prevent key consumption while swtchr is open.
 # Releasing Alt switches to the selected window.
-# NOTE: Disabled for now; I might try my hand at a custom one with Quickshell.
 # bindsym $mod+Tab mode swtchr; exec swtchr
 # mode swtchr bindsym Escape mode default
 
 # Status Bar
 # Read `man 5 sway-bar` for more info.
-# I use either quickshell or waybar, so no need for the default status bar.
+# dotshell provides the status bar.
 # I'll leave an example below for reference later on.
 #
 # bar {
