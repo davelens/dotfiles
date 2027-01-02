@@ -15,7 +15,7 @@ set $right      l
 set $term       foot
 set $browser    firefox
 set $launcher   dotlauncher
-set $qs         qs -p ~/.config/dotshell
+set $qs         qs -p ~/.config/dotshell-qs
 
 # Catppuccin Macchiato color scheme
 set $rosewater  #f4dbd6
