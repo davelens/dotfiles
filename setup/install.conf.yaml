@@ -49,6 +49,12 @@
       exclude: [config/macos/defaults.sh]
 
 - link:
+    $XDG_DATA_HOME/dbus-1/services/:
+      if: '[ -f /usr/lib/systemd/user/gnome-keyring-daemon.service ] && [ -x /usr/bin/gnome-keyring-daemon ]'
+      glob: true
+      path: data/dbus-1/services/*.service
+
+- link:
     $XDG_BIN_HOME/utility: bin/utility
     $XDG_BIN_HOME/:
       glob: true
